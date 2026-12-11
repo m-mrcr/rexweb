@@ -357,6 +357,11 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     if let done { loadWaiters.append(done) }
     if url.isFileURL {
       let file = url.standardizedFileURL.resolvingSymlinksInPath()
+      guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+        lastError = "local preview requires an existing regular file"
+        finishWaiters(lastError)
+        return
+      }
       web.loadFileURL(file, allowingReadAccessTo: file)
     } else {
       web.load(URLRequest(url: url))
