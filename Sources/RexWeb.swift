@@ -1,6 +1,4 @@
 import AppKit
-import CommonCrypto
-import SQLite3
 import CoreGraphics
 import Network
 import Security
@@ -231,13 +229,12 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var focusURLWhenShown = false
 
   static let barHeight: CGFloat = 30
-  static let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6F1C0D2A-9C3B-4E55-9B7A-5E3B0AEB0001")!)
 
   init(id: String, session: String) {
     self.id = id
     self.session = session
     let conf = WKWebViewConfiguration()
-    conf.websiteDataStore = Panel.store
+    conf.websiteDataStore = WKWebsiteDataStore.nonPersistent()
     conf.applicationNameForUserAgent = "Version/26.4 Safari/605.1.15"
     conf.preferences.isElementFullscreenEnabled = true
     conf.allowsAirPlayForMediaPlayback = true
@@ -359,7 +356,8 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     requested = url
     if let done { loadWaiters.append(done) }
     if url.isFileURL {
-      web.loadFileURL(url, allowingReadAccessTo: URL(fileURLWithPath: "/"))
+      let file = url.standardizedFileURL.resolvingSymlinksInPath()
+      web.loadFileURL(file, allowingReadAccessTo: file)
     } else {
       web.load(URLRequest(url: url))
     }
@@ -487,121 +485,6 @@ final class Popup: NSObject, WKUIDelegate, WKNavigationDelegate, NSWindowDelegat
   func webViewDidClose(_ webView: WKWebView) { window.close() }
   func windowWillClose(_ n: Notification) { onClose?() }
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { window.title = webView.title ?? "" }
-}
-
-enum ChromeCookies {
-  static let root = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/Google/Chrome")
-
-  static func database(profile: String?) throws -> URL {
-    let fm = FileManager.default
-    let profiles = profile.map { [$0] } ?? ((try? fm.contentsOfDirectory(atPath: root.path)) ?? [])
-    var found: [(URL, Date)] = []
-    for p in profiles {
-      for name in ["Network/Cookies", "Cookies"] {
-        let u = root.appendingPathComponent(p).appendingPathComponent(name)
-        if let a = try? fm.attributesOfItem(atPath: u.path), let d = a[.modificationDate] as? Date { found.append((u, d)) }
-      }
-    }
-    guard let newest = found.max(by: { $0.1 < $1.1 }) else {
-      throw NSError(domain: "rexweb", code: 1, userInfo: [NSLocalizedDescriptionKey: "no Chrome cookies database found"])
-    }
-    return newest.0
-  }
-
-  static func key() throws -> Data {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-    p.arguments = ["find-generic-password", "-a", "Chrome", "-s", "Chrome Safe Storage", "-w"]
-    let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
-    try p.run(); p.waitUntilExit()
-    let secret = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0, !secret.isEmpty else {
-      throw NSError(domain: "rexweb", code: 2, userInfo: [NSLocalizedDescriptionKey: "couldn't read Chrome Safe Storage from the Keychain"])
-    }
-    var derived = Data(count: 16)
-    let salt = Array("saltysalt".utf8)
-    _ = derived.withUnsafeMutableBytes { d in
-      CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), secret, secret.utf8.count, salt, salt.count,
-                           CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1), 1003, d.bindMemory(to: UInt8.self).baseAddress, 16)
-    }
-    return derived
-  }
-
-  static func decrypt(_ blob: Data, key: Data, integrityPrefix: Bool) -> String? {
-    guard blob.count > 3, let tag = String(data: blob.prefix(3), encoding: .ascii), tag == "v10" || tag == "v20" else { return nil }
-    let cipher = blob.dropFirst(3)
-    var out = Data(count: cipher.count + kCCBlockSizeAES128)
-    var moved = 0
-    let iv = [UInt8](repeating: 0x20, count: 16)
-    let outCount = out.count
-    let status = out.withUnsafeMutableBytes { o in
-      cipher.withUnsafeBytes { c in
-        key.withUnsafeBytes { k in
-          CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
-                  k.baseAddress, key.count, iv, c.baseAddress, cipher.count, o.baseAddress, outCount, &moved)
-        }
-      }
-    }
-    guard status == kCCSuccess else { return nil }
-    var plain = out.prefix(moved)
-    if integrityPrefix { plain = plain.dropFirst(32) }
-    return String(data: plain, encoding: .utf8)
-  }
-
-  static func read(profile: String?, domains: [String]) throws -> (cookies: [HTTPCookie], skipped: Int) {
-    let src = try database(profile: profile)
-    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rexweb-cookies-\(UUID().uuidString)")
-    try FileManager.default.copyItem(at: src, to: tmp)
-    defer { try? FileManager.default.removeItem(at: tmp) }
-    var db: OpaquePointer?
-    guard sqlite3_open_v2(tmp.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-      throw NSError(domain: "rexweb", code: 3, userInfo: [NSLocalizedDescriptionKey: "couldn't open Chrome's cookies database"])
-    }
-    defer { sqlite3_close(db) }
-    func query(_ sql: String, _ row: (OpaquePointer) -> Void) {
-      var st: OpaquePointer?
-      guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK, let st else { return }
-      while sqlite3_step(st) == SQLITE_ROW { row(st) }
-      sqlite3_finalize(st)
-    }
-    var version = 0
-    query("SELECT value FROM meta WHERE key = 'version'") { version = Int(String(cString: sqlite3_column_text($0, 0))) ?? 0 }
-    let k = try key()
-    let now = Date()
-    var cookies: [HTTPCookie] = []
-    var skipped = 0
-    let wanted = domains.map { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
-    query("SELECT host_key, name, path, is_secure, is_httponly, expires_utc, encrypted_value, samesite FROM cookies") { st in
-      let host = String(cString: sqlite3_column_text(st, 0))
-      let bare = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      if !wanted.isEmpty && !wanted.contains(where: { bare == $0 || bare.hasSuffix("." + $0) }) { return }
-      let len = Int(sqlite3_column_bytes(st, 6))
-      guard len > 0, let ptr = sqlite3_column_blob(st, 6) else { return }
-      guard let value = decrypt(Data(bytes: ptr, count: len), key: k, integrityPrefix: version >= 24) else { skipped += 1; return }
-      let expiresUTC = sqlite3_column_int64(st, 5)
-      var props: [HTTPCookiePropertyKey: Any] = [
-        .domain: host, .name: String(cString: sqlite3_column_text(st, 1)), .value: value,
-        .path: { let p = String(cString: sqlite3_column_text(st, 2)); return p.isEmpty ? "/" : p }(),
-      ]
-      if expiresUTC > 0 {
-        let expires = Date(timeIntervalSince1970: Double(expiresUTC - 11_644_473_600_000_000) / 1e6)
-        if expires < now { return }
-        props[.expires] = expires
-      }
-      if sqlite3_column_int(st, 3) == 1 { props[.secure] = "TRUE" }
-      if sqlite3_column_int(st, 4) == 1 { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
-      switch sqlite3_column_int(st, 7) {
-      case 0: props[.sameSitePolicy] = "none"
-      case 1: props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteLax.rawValue
-      case 2: props[.sameSitePolicy] = HTTPCookieStringPolicy.sameSiteStrict.rawValue
-      default: break
-      }
-      if let c = HTTPCookie(properties: props) { cookies.append(c) }
-    }
-    return (cookies, skipped)
-  }
 }
 
 struct RexWindow { let number: Int; let name: String; let bounds: CGRect }
@@ -1249,22 +1132,8 @@ final class App: NSObject, NSApplicationDelegate {
       guard let id = input["id"] as? String else { return fail("id required") }
       closePanel(id)
       return ok(["closed": id])
-    case "/cookies":
-      let list = input["cookies"] as? [[String: Any]] ?? []
-      var n = 0
-      let group = DispatchGroup()
-      for item in list {
-        var props: [HTTPCookiePropertyKey: Any] = [.name: item["name"] as? String ?? "", .value: item["value"] as? String ?? "",
-                                                   .domain: item["domain"] as? String ?? "", .path: item["path"] as? String ?? "/"]
-        if item["secure"] as? Bool == true { props[.secure] = "TRUE" }
-        if let x = (item["expires"] as? NSNumber)?.doubleValue, x > 0 { props[.expires] = Date(timeIntervalSince1970: x) }
-        if let c = HTTPCookie(properties: props) {
-          group.enter(); n += 1
-          Panel.store.httpCookieStore.setCookie(c) { group.leave() }
-        }
-      }
-      group.notify(queue: .main) { ok(["set": n]) }
-      return
+    case "/cookies", "/cookies/import":
+      return reply(403, ["error": "cookie import is disabled in the hardened fork"])
     case "/links":
       let current = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!).flatMap { Bundle(url: $0)?.bundleIdentifier } ?? ""
       return ok(["default": current, "on": current == Links.selfID, "fallback": Links.fallbackID])
@@ -1272,25 +1141,6 @@ final class App: NSObject, NSApplicationDelegate {
       let on = input["on"] as? Bool ?? true
       Links.makeDefault(on) { err in
         err == nil ? ok(["default": on ? Links.selfID : Links.fallbackID, "fallback": Links.fallbackID]) : fail(err!)
-      }
-      return
-    case "/cookies/import":
-      let domains = input["domains"] as? [String] ?? []
-      let profile = input["profile"] as? String
-      Rex.queue.async {
-        do {
-          let (cookies, skipped) = try ChromeCookies.read(profile: profile, domains: domains)
-          DispatchQueue.main.async {
-            let group = DispatchGroup()
-            for c in cookies { group.enter(); Panel.store.httpCookieStore.setCookie(c) { group.leave() } }
-            group.notify(queue: .main) {
-              let reloadIDs = input["reload"] as? Bool == true ? self.panels.values.map { p in p.web.reload(); return p.id } : []
-              ok(["imported": cookies.count, "skipped": skipped, "reloaded": reloadIDs])
-            }
-          }
-        } catch {
-          DispatchQueue.main.async { fail(error.localizedDescription) }
-        }
       }
       return
     default: break

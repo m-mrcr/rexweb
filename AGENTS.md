@@ -9,7 +9,7 @@ Requirements: macOS 14 or later, Rex with a working `rex` command, the Xcode
 command line tools (`xcode-select -p` succeeds), and `jq`.
 
 ```sh
-git clone https://github.com/acoyfellow/rexweb ~/src/rexweb
+git clone https://github.com/m-mrcr/rexweb ~/src/rexweb
 ~/src/rexweb/install.sh
 ```
 
@@ -64,10 +64,10 @@ rexweb close -b "$id"
 These commands open a macOS dialog. Don't run them unattended:
 
 - `rexweb links on` and `links off` (default browser confirmation)
-- `rexweb cookies import` (Keychain prompt for "Chrome Safe Storage")
 
-Passkeys and security keys don't work in rexweb. Ask the person to sign in
-with Chrome and run `rexweb cookies import --domain ...`.
+Cookie import is disabled. Each pane uses its own nonpersistent data store.
+Use disposable test accounts only; the automation API still has access to all
+panes. Do not ask users to import browser credentials.
 
 ## When something breaks
 
