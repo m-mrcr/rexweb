@@ -16,7 +16,7 @@ You need:
 - `jq`.
 
 ```sh
-git clone https://github.com/acoyfellow/rexweb
+git clone https://github.com/m-mrcr/rexweb
 cd rexweb && ./install.sh
 ```
 
@@ -143,27 +143,20 @@ after about a second. `snapshot`, `eval`, and `screenshot` work either way.
 [AGENTS.md](AGENTS.md) is the guide for coding agents. `rexweb skill` prints
 the same guide.
 
-## Signing in
+## Signing in and browser data
 
-All browser panes share one profile. It survives restarts. You sign in to a
-site once.
+Each browser pane uses a separate nonpersistent WebKit data store. Sign-in
+popups inherit the originating pane's configuration. Closing a pane or
+restarting RexWeb discards its active website session. Chrome cookie import
+and direct cookie injection are disabled. Use your regular browser for
+unsupported sign-in methods.
 
-**Passkeys and security keys do not work.** macOS offers them only to browsers
-that Apple approves. An app that you build yourself is not one of them. If your
-single sign-on needs a passkey, sign in with Chrome. Then bring the session
-over:
+Local HTML previews grant read access to the selected file instead of the
+filesystem root. To load other local assets, use a development HTTP server.
 
-```sh
-rexweb cookies import --domain example.com --domain idp.example.com --reload
-```
-
-A person must be at the screen. macOS asks for the **Chrome Safe Storage** key
-in a Keychain prompt. After the import of your identity provider's session,
-sites that sign in through it work until that session expires. Leave out
-`--domain` to import every Chrome cookie.
-
-Sign-in popups open in their own window. This lets them hand the result back to
-the page.
+This does not isolate panes from the authenticated local automation API. Use
+disposable test accounts only. Existing upstream site data is not automatically
+deleted.
 
 ## Configure
 
